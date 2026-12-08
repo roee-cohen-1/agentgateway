@@ -109,6 +109,22 @@ mod provider_timing_tests {
 				.as_millis(),
 			50
 		);
+
+		let malformed: completions::Response = serde_json::from_value(serde_json::json!({
+			"model": "model", "choices": [],
+			"metrics": {"time_to_first_token_ms": "invalid"}
+		}))
+		.unwrap();
+		assert!(
+			malformed
+				.to_llm_response(Default::default())
+				.provider_timing
+				.is_none()
+		);
+		assert_eq!(
+			serde_json::to_value(&malformed).unwrap()["metrics"]["time_to_first_token_ms"],
+			"invalid"
+		);
 	}
 }
 
