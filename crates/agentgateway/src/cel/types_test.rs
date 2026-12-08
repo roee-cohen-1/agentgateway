@@ -178,7 +178,7 @@ fn llm_context_with_usage(
 fn provider_timing_populates_non_streaming_latency_metrics() {
 	let response = llm::LLMResponse {
 		output_tokens: Some(10),
-		provider_timing: Some(llm::ProviderTiming {
+		provider_timing: Some(agent_llm::ProviderTiming {
 			time_to_first_token: Some(std::time::Duration::from_millis(85)),
 			generation_time: Some(std::time::Duration::from_millis(120)),
 		}),
