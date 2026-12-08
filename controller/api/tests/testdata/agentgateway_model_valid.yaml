@@ -229,3 +229,25 @@ spec:
     guardrail:
       identifier: test-guardrail
       version: "1"
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: authorized-virtual-model
+spec:
+  parentRefs:
+  - name: ai-gateway
+    sectionName: llm
+  visibility: Internal
+  policies:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+        - "apiKey.group == 'research'"
+  virtualModel:
+    weighted:
+      targets:
+      - modelRef:
+          name: internal-model
+        weight: 1

@@ -2417,6 +2417,7 @@ struct StandaloneInferenceRouter {
 	/// Raw value the mock EPP returns in the x-gateway-destination-endpoint header.
 	target: Option<String>,
 	request_headers_seen: Arc<AtomicUsize>,
+	request_header_value_seen: Option<Arc<Mutex<Option<String>>>>,
 	request_path_seen: Option<Arc<Mutex<Option<String>>>>,
 	request_body_seen: Option<Arc<Mutex<Vec<u8>>>>,
 }
@@ -2426,6 +2427,7 @@ impl StandaloneInferenceRouter {
 		Self {
 			target,
 			request_headers_seen,
+			request_header_value_seen: None,
 			request_path_seen: None,
 			request_body_seen: None,
 		}
@@ -2440,9 +2442,15 @@ impl StandaloneInferenceRouter {
 		Self {
 			target,
 			request_headers_seen,
+			request_header_value_seen: None,
 			request_path_seen: Some(request_path_seen),
 			request_body_seen: Some(request_body_seen),
 		}
+	}
+
+	fn capture_header(mut self, seen: Arc<Mutex<Option<String>>>) -> Self {
+		self.request_header_value_seen = Some(seen);
+		self
 	}
 }
 
@@ -2461,6 +2469,22 @@ impl Handler for StandaloneInferenceRouter {
 		sender: &Sender<Result<ProcessingResponse, Status>>,
 	) -> Result<(), Status> {
 		self.request_headers_seen.fetch_add(1, Ordering::SeqCst);
+		if let Some(seen) = &self.request_header_value_seen {
+			let value = headers.headers.as_ref().and_then(|headers| {
+				headers
+					.headers
+					.iter()
+					.find(|header| header.key == "x-epp-policy")
+					.map(|header| {
+						if header.raw_value.is_empty() {
+							header.value.clone()
+						} else {
+							String::from_utf8_lossy(&header.raw_value).into_owned()
+						}
+					})
+			});
+			*seen.lock().unwrap() = value;
+		}
 		if let Some(request_path_seen) = &self.request_path_seen
 			&& let Some(path) = headers.headers.as_ref().and_then(|headers| {
 				headers
@@ -2613,6 +2637,56 @@ async fn named_backend(body: &'static str) -> MockServer {
 
 fn configure_standalone_service(t: &TestBind) {
 	configure_standalone_service_with_app_protocol(t, None);
+}
+
+fn configure_service_backed_epp(t: &TestBind, epp_address: std::net::SocketAddr) {
+	use crate::types::discovery::{NetworkAddress, Service};
+
+	let model_service = Service {
+		name: "model-service".into(),
+		namespace: "default".into(),
+		hostname: STANDALONE_SERVICE_NAME.into(),
+		vips: vec![NetworkAddress {
+			network: strng::EMPTY,
+			address: "127.0.0.1".parse().unwrap(),
+		}],
+		ports: HashMap::from([(STANDALONE_SERVICE_PORT, STANDALONE_SERVICE_PORT)]),
+		..Default::default()
+	};
+	let epp_service = Service {
+		name: "epp-service".into(),
+		namespace: "default".into(),
+		hostname: "epp-service.default.svc.cluster.local".into(),
+		vips: vec![NetworkAddress {
+			network: strng::EMPTY,
+			address: epp_address.ip(),
+		}],
+		ports: HashMap::from([(8001, epp_address.port())]),
+		app_protocols: HashMap::from([(8001, AppProtocol::Http2)]),
+		..Default::default()
+	};
+	let epp_workload = crate::store::LocalWorkload {
+		workload: crate::types::discovery::Workload {
+			uid: "epp-workload".into(),
+			name: "epp-workload".into(),
+			namespace: "default".into(),
+			workload_ips: vec![epp_address.ip()],
+			..Default::default()
+		},
+		services: HashMap::from([(
+			"default/epp-service.default.svc.cluster.local".to_string(),
+			HashMap::from([(8001, epp_address.port())]),
+		)]),
+	};
+	t.pi
+		.stores
+		.discovery
+		.sync_local(
+			vec![model_service, epp_service],
+			vec![epp_workload],
+			Default::default(),
+		)
+		.unwrap();
 }
 
 fn configure_standalone_service_with_app_protocol(t: &TestBind, app_protocol: Option<AppProtocol>) {
@@ -3119,6 +3193,111 @@ async fn custom_llm_provider_service_backend_runs_inference_routing() {
 			.len(),
 		1,
 		"EPP-selected backend should receive the LLM request",
+	);
+}
+
+#[tokio::test]
+async fn inference_pool_service_header_policy_mutates_headers_before_epp() {
+	let backend = body_mock(include_bytes!(
+		"../../../llm/src/tests/response/completions/basic.json"
+	))
+	.await;
+	let backend_addr = *backend.address();
+	let request_headers_seen = Arc::new(AtomicUsize::new(0));
+	let request_header_value_seen = Arc::new(Mutex::new(None));
+	let ext_proc = ExtProcMock::new({
+		let request_headers_seen = request_headers_seen.clone();
+		let request_header_value_seen = request_header_value_seen.clone();
+		move || {
+			StandaloneInferenceRouter::new(Some(backend_addr.to_string()), request_headers_seen.clone())
+				.capture_header(request_header_value_seen.clone())
+		}
+	})
+	.spawn()
+	.await;
+
+	let model_service = NamespacedHostname {
+		namespace: "default".into(),
+		hostname: STANDALONE_SERVICE_NAME.into(),
+	};
+	let epp_service = NamespacedHostname {
+		namespace: "default".into(),
+		hostname: "epp-service.default.svc.cluster.local".into(),
+	};
+	let mut t = setup_proxy_test("{}")
+		.unwrap()
+		.with_bind(simple_bind())
+		.with_raw_backend(custom_llm_backend(
+			"custom-ai",
+			SimpleBackendReference::Service {
+				name: model_service.clone(),
+				port: STANDALONE_SERVICE_PORT,
+			},
+			vec![custom::ProviderFormat::Completions],
+		))
+		.with_route(basic_named_route(strng::format!("/{}", "custom-ai")));
+	configure_service_backed_epp(&t, ext_proc.address);
+	t.with_policy(TargetedPolicy {
+		key: "custom-provider-epp-routing".into(),
+		name: None,
+		creation_timestamp: 0,
+		inheritance: PolicyInheritance::default(),
+		target: PolicyTarget::Backend(BackendTarget::Service {
+			hostname: model_service.hostname.clone(),
+			namespace: model_service.namespace.clone(),
+			port: Some(STANDALONE_SERVICE_PORT),
+		}),
+		policy: BackendTrafficPolicy::InferenceRouting(ext_proc::InferenceRouting {
+			target: Arc::new(SimpleBackendReference::Service {
+				name: epp_service.clone(),
+				port: 8001,
+			}),
+			destination_mode: ext_proc::InferenceRoutingDestinationMode::Passthrough,
+			failure_mode: ext_proc::FailureMode::FailClosed,
+		})
+		.into(),
+	});
+	t.with_policy(TargetedPolicy {
+		key: "epp-service-header-policy".into(),
+		name: None,
+		creation_timestamp: 0,
+		inheritance: PolicyInheritance::default(),
+		target: PolicyTarget::Backend(BackendTarget::Service {
+			hostname: epp_service.hostname.clone(),
+			namespace: epp_service.namespace.clone(),
+			port: Some(8001),
+		}),
+		policy: BackendTrafficPolicy::Transformation(Arc::new(
+			crate::http::transformation_cel::Transformation {
+				request: Some(Arc::new(
+					crate::http::transformation_cel::TransformerConfig {
+						set: vec![(
+							crate::http::HeaderOrPseudo::Header(::http::HeaderName::from_static("x-epp-policy")),
+							Expression::new_strict("'mutated-by-epp-policy'").unwrap(),
+						)],
+						..Default::default()
+					},
+				)),
+				..Default::default()
+			},
+		))
+		.into(),
+	});
+	let io = t.serve_http(BIND_KEY);
+	let res = send_request_body(
+		io,
+		Method::POST,
+		"http://lo/v1/chat/completions",
+		include_bytes!("../../../llm/src/tests/requests/completions/basic.json"),
+	)
+	.await;
+	assert_eq!(res.status(), 200);
+	let _ = read_body_raw(res.into_body()).await;
+	assert_eq!(request_headers_seen.load(Ordering::SeqCst), 1);
+	assert_eq!(
+		request_header_value_seen.lock().unwrap().as_deref(),
+		Some("mutated-by-epp-policy"),
+		"the EPP should receive the header set by its Service-targeted CEL policy",
 	);
 }
 

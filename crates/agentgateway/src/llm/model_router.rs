@@ -1,5 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
+use ::http::HeaderMap;
 use agent_core::strng;
 use agent_policy::PolicyError;
 use bytes::Bytes;
@@ -263,8 +264,12 @@ pub fn classify_operation(path: &str) -> Option<llm::DetectedOperation> {
 pub struct VirtualModelRoute {
 	pub name: String,
 	pub created: u64,
+	#[serde(default, skip_serializing_if = "ModelVisibility::is_public")]
+	pub visibility: ModelVisibility,
 	#[cfg_attr(feature = "schema", schemars(with = "serde_json::Value"))]
 	pub llm_policy: Arc<llm::Policy>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub authorization: Option<Authorization>,
 	pub routing: VirtualModelRouting,
 }
 
@@ -513,6 +518,9 @@ impl ModelRouter {
 			.iter()
 			.find(|model| model.name == requested_model.model)
 		{
+			if virtual_model.visibility == ModelVisibility::Internal {
+				return ResolveResult::Rejected(ProxyResponseReason::NotFound, model_not_found_response());
+			}
 			return self
 				.resolve_virtual_model(virtual_model, req, requested_model.location, client)
 				.await;
@@ -578,7 +586,11 @@ impl ModelRouter {
 				self
 					.virtual_models
 					.iter()
-					.filter(|model| api_key_model_authorized(req, &model.name))
+					.filter(|model| {
+						model.visibility == ModelVisibility::Public
+							&& api_key_model_authorized(req, &model.name)
+							&& authorization_allowed(model.authorization.as_ref(), req)
+					})
 					.map(|model| self.virtual_model_info(model, &catalog)),
 			)
 			.unique_by(|model| model.id.clone())
@@ -664,9 +676,16 @@ impl ModelRouter {
 		client: &PolicyClient,
 	) -> ResolveResult {
 		let mut fields = Vec::new();
+		let mut response_headers = Vec::new();
 		let mut virtual_model = virtual_model;
 		let mut depth = 0;
 		let (target, route) = loop {
+			if !authorization_allowed(virtual_model.authorization.as_ref(), req) {
+				return ResolveResult::Rejected(
+					ProxyResponseReason::Authorization,
+					model_authorization_denied_response(),
+				);
+			}
 			let (target, invalid, route) = match &virtual_model.routing {
 				VirtualModelRouting::Weighted(targets) => {
 					match targets.choose_weighted(&mut rand::rng(), |target| target.weight) {
@@ -685,8 +704,8 @@ impl ModelRouter {
 					}
 				},
 				VirtualModelRouting::Failover { backend, .. } => {
-					// A callout earlier in the chain may have set fields; apply them since we will not reach the
-					// rewrite below. The failover providers override the model themselves.
+					// Apply callout mutations here because this failover path returns before
+					// the common rewrite and concrete-model resolution below.
 					if !fields.is_empty()
 						&& let Err(resp) = Box::pin(rewrite_request_model(
 							req,
@@ -698,6 +717,7 @@ impl ModelRouter {
 					{
 						return ResolveResult::Rejected(ProxyResponseReason::InvalidRequest, *resp);
 					}
+					apply_callout_response_headers(req, &response_headers);
 					return ResolveResult::Backend(ResolvedBackend {
 						backend: backend.clone(),
 						route_type: classify_route(req.uri().path()).unwrap_or(llm::RouteType::Passthrough),
@@ -738,6 +758,7 @@ impl ModelRouter {
 					match (selection, &callout.failure_mode) {
 						(Ok(selection), _) => {
 							fields.extend(selection.fields);
+							response_headers.push(selection.headers);
 							(selection.model, false, None)
 						},
 						(Err(cause), VirtualModelCalloutFailureMode::Fallback(model)) => {
@@ -803,6 +824,7 @@ impl ModelRouter {
 		if let Err(resp) = Box::pin(rewrite_request_model(req, location, &target, fields)).await {
 			return ResolveResult::Rejected(ProxyResponseReason::InvalidRequest, *resp);
 		}
+		apply_callout_response_headers(req, &response_headers);
 		match self.resolve_concrete_model(&target, route.as_deref(), true, req) {
 			Ok(Some(route)) => ResolveResult::Backend(route),
 			Ok(None) => {
@@ -916,10 +938,12 @@ fn llm_error_response(status: ::http::StatusCode, message: &str, code: &str) -> 
 }
 
 fn model_authorized(model: &ModelRoute, req: &Request) -> bool {
-	let rules = model
-		.policies
-		.authorization
-		.iter()
+	authorization_allowed(model.policies.authorization.as_ref(), req)
+}
+
+fn authorization_allowed(authorization: Option<&Authorization>, req: &Request) -> bool {
+	let rules = authorization
+		.into_iter()
 		.map(|authorization| authorization.0.clone())
 		.collect::<Vec<_>>();
 	if rules.is_empty() {
@@ -930,6 +954,18 @@ fn model_authorized(model: &ModelRoute, req: &Request) -> bool {
 	)
 	.apply(req)
 	.is_ok()
+}
+
+fn apply_callout_response_headers(req: &mut Request, response_headers: &[HeaderMap]) {
+	for headers in response_headers {
+		for name in headers.keys() {
+			let values = headers.get_all(name).iter().cloned().collect::<Vec<_>>();
+			req.headers_mut().remove(name);
+			for value in values {
+				req.headers_mut().append(name.clone(), value);
+			}
+		}
+	}
 }
 
 fn api_key_model_authorized(req: &Request, model: &str) -> bool {
@@ -1526,7 +1562,9 @@ mod tests {
 			vec![VirtualModelRoute {
 				name: "smart-model".to_string(),
 				created: 0,
+				visibility: ModelVisibility::Public,
 				llm_policy: Arc::default(),
+				authorization: None,
 				routing: VirtualModelRouting::Conditional(vec![
 					ConditionalTarget {
 						route: None,
@@ -1646,6 +1684,7 @@ mod tests {
 			.respond_with(
 				ResponseTemplate::new(200)
 					.insert_header("x-route", "r1")
+					.insert_header("x-route-id", "router-42")
 					.set_body_json(serde_json::json!({"model": "premium-model", "effort": "high"})),
 			)
 			.expect(1)
@@ -1658,6 +1697,7 @@ mod tests {
 		Mock::given(path("/nested"))
 			.respond_with(
 				ResponseTemplate::new(200)
+					.insert_header("x-route-id", "nested-router")
 					.set_body_json(serde_json::json!({"model": "ha", "effort": "low"})),
 			)
 			.mount(&server)
@@ -1686,7 +1726,9 @@ mod tests {
 		let callout = |name: &str, config: Value| VirtualModelRoute {
 			name: name.to_string(),
 			created: 0,
+			visibility: ModelVisibility::Public,
 			llm_policy: Arc::default(),
+			authorization: None,
 			routing: VirtualModelRouting::Callout(Arc::new(
 				serde_json::from_value::<llm::router_callout::VirtualModelCallout>(config)
 					.expect("valid callout")
@@ -1738,7 +1780,9 @@ mod tests {
 				VirtualModelRoute {
 					name: "ha".to_string(),
 					created: 0,
+					visibility: ModelVisibility::Public,
 					llm_policy: Arc::default(),
+					authorization: None,
 					routing: VirtualModelRouting::Failover {
 						backend: RouteBackendReference {
 							weight: 1,
@@ -1755,6 +1799,8 @@ mod tests {
 			let mut req = ::http::Request::builder()
 				.uri("http://example.com/v1/chat/completions")
 				.header("x-session", "s1")
+				.header("x-route-id", "client-value")
+				.header(::http::header::CONTENT_TYPE, "text/plain")
 				.body(http::Body::from(format!(
 					r#"{{"model":"{model}","max_tokens":256}}"#
 				)))
@@ -1775,6 +1821,8 @@ mod tests {
 		for _ in 0..2 {
 			let (result, req) = resolve("auto").await;
 			assert!(matches!(result, ResolveResult::Backend(_)));
+			assert_eq!(req.headers()["x-route-id"], "router-42");
+			assert_eq!(req.headers()[::http::header::CONTENT_TYPE], "text/plain");
 			assert_eq!(
 				body(req).await,
 				serde_json::json!({
@@ -1788,6 +1836,7 @@ mod tests {
 
 		let (result, req) = resolve("fallback").await;
 		assert!(matches!(result, ResolveResult::Backend(_)));
+		assert_eq!(req.headers()["x-route-id"], "client-value");
 		assert_eq!(body(req).await["model"], "economy-model");
 
 		let (result, _) = resolve("closed").await;
@@ -1799,6 +1848,7 @@ mod tests {
 		// A callout can select a failover virtual model; its fields still apply.
 		let (result, req) = resolve("nested").await;
 		assert!(matches!(result, ResolveResult::Backend(_)));
+		assert_eq!(req.headers()["x-route-id"], "nested-router");
 		assert_eq!(
 			body(req).await,
 			serde_json::json!({"model": "ha", "max_tokens": 256, "reasoning_effort": "low"})
@@ -1909,7 +1959,9 @@ mod tests {
 			vec![VirtualModelRoute {
 				name: "weighted-model".to_string(),
 				created: 0,
+				visibility: ModelVisibility::Public,
 				llm_policy: Arc::default(),
+				authorization: None,
 				routing: VirtualModelRouting::Weighted(vec![WeightedTarget {
 					route: None,
 					model: "missing-model".to_string(),
@@ -2019,7 +2071,9 @@ mod tests {
 			vec![VirtualModelRoute {
 				name: "conditional-model".to_string(),
 				created: 0,
+				visibility: ModelVisibility::Public,
 				llm_policy: Arc::default(),
+				authorization: None,
 				routing: VirtualModelRouting::Conditional(vec![
 					ConditionalTarget {
 						route: None,
@@ -2109,6 +2163,220 @@ mod tests {
 
 		assert!(model_authorized(&model, &allowed));
 		assert!(!model_authorized(&model, &denied));
+	}
+
+	#[test]
+	fn callout_response_headers_overwrite_by_hop_and_preserve_repeated_values() {
+		let mut request = ::http::Request::builder()
+			.header("x-route", "client")
+			.body(http::Body::empty())
+			.expect("valid request");
+		let mut first_hop = HeaderMap::new();
+		first_hop.append("x-route", "first-a".parse().unwrap());
+		first_hop.append("x-route", "first-b".parse().unwrap());
+		first_hop.insert("x-first-hop", "retained".parse().unwrap());
+		let mut second_hop = HeaderMap::new();
+		second_hop.append("x-route", "second-a".parse().unwrap());
+		second_hop.append("x-route", "second-b".parse().unwrap());
+
+		apply_callout_response_headers(&mut request, &[first_hop, second_hop]);
+
+		let values = request
+			.headers()
+			.get_all("x-route")
+			.iter()
+			.map(|value| value.to_str().unwrap())
+			.collect::<Vec<_>>();
+		assert_eq!(values, vec!["second-a", "second-b"]);
+		assert_eq!(request.headers()["x-first-hop"], "retained");
+	}
+
+	fn authorization_for_header(name: &str, value: &str) -> Authorization {
+		let expression = cel::Expression::new_strict(format!("request.headers['{name}'] == '{value}'"))
+			.expect("valid CEL expression");
+		Authorization(Arc::new(crate::http::authorization::RuleSet::new(
+			crate::http::authorization::PolicySet::new(vec![Arc::new(expression)], vec![], vec![]),
+		)))
+	}
+
+	#[tokio::test]
+	async fn virtual_model_authorization_is_checked_at_each_hop_and_concrete_target() {
+		let concrete = |name: &str| ModelRoute {
+			discovery: None,
+			id: None,
+			name: name.to_string(),
+			created: 0,
+			visibility: ModelVisibility::Internal,
+			header_matches: vec![],
+			backend: RouteBackendReference {
+				weight: 1,
+				target: RouteBackendTarget::Invalid,
+				inline_policies: vec![],
+			},
+			policies: ModelRoutePolicies {
+				passthrough: None,
+				llm: Arc::default(),
+				authorization: Some(authorization_for_header("x-concrete-access", "yes")),
+			},
+			backend_policies: vec![],
+		};
+		let virtual_model = |name: &str, header: &str, target: &str| VirtualModelRoute {
+			name: name.to_string(),
+			created: 0,
+			visibility: ModelVisibility::Public,
+			llm_policy: Arc::default(),
+			authorization: Some(authorization_for_header(header, "yes")),
+			routing: VirtualModelRouting::Weighted(vec![WeightedTarget {
+				model: target.to_string(),
+				weight: 1,
+				invalid: false,
+			}]),
+		};
+		let mut nested = virtual_model("nested-alias", "x-nested-access", "target-model");
+		nested.visibility = ModelVisibility::Internal;
+		let router = ModelRouter::new(
+			vec![concrete("target-model")],
+			vec![
+				virtual_model("public-alias", "x-root-access", "nested-alias"),
+				nested,
+			],
+		);
+
+		for denied_header in [
+			None,
+			Some("x-root-access"),
+			Some("x-nested-access"),
+			Some("x-concrete-access"),
+		] {
+			let mut builder = ::http::Request::builder().uri("http://example.com/v1/chat/completions");
+			for name in ["x-root-access", "x-nested-access", "x-concrete-access"] {
+				if denied_header != Some(name) {
+					builder = builder.header(name, "yes");
+				}
+			}
+			let mut req = builder
+				.body(http::Body::from(r#"{"model":"public-alias"}"#))
+				.expect("valid request");
+			let result = router
+				.resolve(
+					&mut req,
+					&llm::catalog::ModelCatalog::default(),
+					&crate::test_helpers::policy_client(),
+				)
+				.await;
+			if denied_header.is_none() {
+				assert!(matches!(result, ResolveResult::Backend(_)));
+			} else {
+				let ResolveResult::Rejected(_, response) = result else {
+					panic!("missing {denied_header:?} should deny the request");
+				};
+				assert_eq!(response.status(), ::http::StatusCode::FORBIDDEN);
+			}
+		}
+
+		let mut req = ::http::Request::builder()
+			.uri("http://example.com/v1/chat/completions")
+			.header("x-nested-access", "yes")
+			.header("x-concrete-access", "yes")
+			.body(http::Body::from(r#"{"model":"nested-alias"}"#))
+			.expect("valid request");
+		let result = router
+			.resolve(
+				&mut req,
+				&llm::catalog::ModelCatalog::default(),
+				&crate::test_helpers::policy_client(),
+			)
+			.await;
+		let ResolveResult::Rejected(reason, response) = result else {
+			panic!("internal virtual model must not be directly requestable");
+		};
+		assert_eq!(reason, ProxyResponseReason::NotFound);
+		assert_eq!(response.status(), ::http::StatusCode::NOT_FOUND);
+	}
+
+	#[tokio::test]
+	async fn virtual_model_discovery_checks_each_virtual_models_authorization_only() {
+		let concrete = ModelRoute {
+			discovery: None,
+			id: None,
+			name: "internal-target".to_string(),
+			created: 0,
+			visibility: ModelVisibility::Internal,
+			header_matches: vec![],
+			backend: RouteBackendReference {
+				weight: 1,
+				target: RouteBackendTarget::Invalid,
+				inline_policies: vec![],
+			},
+			policies: ModelRoutePolicies {
+				passthrough: None,
+				llm: Arc::default(),
+				authorization: Some(authorization_for_header("x-concrete-access", "yes")),
+			},
+			backend_policies: vec![],
+		};
+		let virtual_model = VirtualModelRoute {
+			name: "authorized-alias".to_string(),
+			created: 0,
+			visibility: ModelVisibility::Public,
+			llm_policy: Arc::default(),
+			authorization: Some(authorization_for_header("x-virtual-access", "yes")),
+			routing: VirtualModelRouting::Weighted(vec![WeightedTarget {
+				model: "nested-alias".to_string(),
+				weight: 1,
+				invalid: false,
+			}]),
+		};
+		let nested = VirtualModelRoute {
+			name: "nested-alias".to_string(),
+			created: 0,
+			visibility: ModelVisibility::Internal,
+			llm_policy: Arc::default(),
+			authorization: Some(authorization_for_header("x-nested-access", "yes")),
+			routing: VirtualModelRouting::Weighted(vec![WeightedTarget {
+				model: "internal-target".to_string(),
+				weight: 1,
+				invalid: false,
+			}]),
+		};
+		let router = ModelRouter::new(vec![concrete], vec![virtual_model, nested]);
+		let model_ids = async |allow_virtual: bool, allow_nested: bool, allow_concrete: bool| {
+			let mut builder = ::http::Request::builder().uri("http://example.com/v1/models");
+			if allow_virtual {
+				builder = builder.header("x-virtual-access", "yes");
+			}
+			if allow_nested {
+				builder = builder.header("x-nested-access", "yes");
+			}
+			if allow_concrete {
+				builder = builder.header("x-concrete-access", "yes");
+			}
+			let req = builder.body(http::Body::empty()).expect("valid request");
+			let response = router.model_list_response(&req, &llm::catalog::ModelCatalog::default());
+			let body = http::read_body_with_limit(response.into_body(), 4096)
+				.await
+				.expect("model list body");
+			let body: Value = serde_json::from_slice(&body).expect("model list JSON");
+			body["data"]
+				.as_array()
+				.expect("model list data")
+				.iter()
+				.filter_map(|model| model["id"].as_str().map(str::to_string))
+				.collect::<Vec<_>>()
+		};
+
+		// The concrete target requires x-concrete-access, but discovery of the
+		// virtual aliases is controlled only by each virtual model's own policy.
+		assert_eq!(
+			model_ids(true, true, false).await,
+			vec!["authorized-alias".to_string()]
+		);
+		assert!(model_ids(false, true, false).await.is_empty());
+		assert_eq!(
+			model_ids(true, false, false).await,
+			vec!["authorized-alias".to_string()]
+		);
+		assert!(model_ids(false, false, true).await.is_empty());
 	}
 
 	#[test]

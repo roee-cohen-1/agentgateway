@@ -7540,8 +7540,9 @@ spec:
                     == 1
               visibility:
                 description: |-
-                  Controls whether clients can request this model directly. Internal models
-                  can only be selected by virtual models. Defaults to Public.
+                  Controls whether clients can request this model directly or see it in model
+                  discovery. Internal models can only be selected by virtual models. Defaults
+                  to Public.
                 enum:
                 - Internal
                 - Public
@@ -7552,11 +7553,11 @@ spec:
             x-kubernetes-validations:
             - message: baseURL requires provider
               rule: has(self.provider) || !has(self.baseURL)
-            - message: policies cannot be used with virtualModel
-              rule: '!has(self.virtualModel) || !has(self.policies)'
-            - message: virtual models must be public
-              rule: '!has(self.virtualModel) || !has(self.visibility) || self.visibility
-                != ''Internal'''
+            - message: virtual models may only set policies.authorization
+              rule: '!has(self.virtualModel) || !has(self.policies) || (has(self.policies.authorization)
+                && !has(self.policies.transformations) && !has(self.policies.finalTransformations)
+                && !has(self.policies.auth) && !has(self.policies.health) && !has(self.policies.tls)
+                && !has(self.policies.tunnel) && !has(self.policies.headers) && !has(self.policies.promptGuard))'
             - message: virtual model match.model must be an exact name
               rule: '!has(self.virtualModel) || !has(self.match) || !has(self.match.model)
                 || !self.match.model.contains(''*'')'

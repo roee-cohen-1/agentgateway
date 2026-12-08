@@ -550,6 +550,7 @@ func translateVirtualModel(ctx RouteContext, model *agentgateway.AgentgatewayMod
 			})
 		}
 		return &api.ModelRoute_VirtualModel{
+			Internal: model.Spec.Visibility == agentgateway.ModelVisibilityInternal,
 			Routing: &api.ModelRoute_VirtualModel_Weighted_{
 				Weighted: &api.ModelRoute_VirtualModel_Weighted{Targets: targets},
 			},
@@ -575,6 +576,7 @@ func translateVirtualModel(ctx RouteContext, model *agentgateway.AgentgatewayMod
 			})
 		}
 		return &api.ModelRoute_VirtualModel{
+			Internal: model.Spec.Visibility == agentgateway.ModelVisibilityInternal,
 			Routing: &api.ModelRoute_VirtualModel_Conditional_{
 				Conditional: &api.ModelRoute_VirtualModel_Conditional{Targets: targets},
 			},
@@ -591,6 +593,7 @@ func translateVirtualModel(ctx RouteContext, model *agentgateway.AgentgatewayMod
 			}
 		}
 		return &api.ModelRoute_VirtualModel{
+			Internal: model.Spec.Visibility == agentgateway.ModelVisibilityInternal,
 			Routing: &api.ModelRoute_VirtualModel_Callout_{Callout: callout},
 		}, nil, err
 	case vm.Failover != nil:
@@ -599,6 +602,7 @@ func translateVirtualModel(ctx RouteContext, model *agentgateway.AgentgatewayMod
 			return nil, nil, err
 		}
 		return &api.ModelRoute_VirtualModel{
+			Internal: model.Spec.Visibility == agentgateway.ModelVisibilityInternal,
 			Routing: &api.ModelRoute_VirtualModel_Failover_{
 				Failover: &api.ModelRoute_VirtualModel_Failover{Backend: backendRef(backend.Key)},
 			},

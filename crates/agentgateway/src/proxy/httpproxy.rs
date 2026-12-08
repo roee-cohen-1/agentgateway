@@ -2409,6 +2409,49 @@ async fn apply_inference_routing(
 	),
 	ProxyError,
 > {
+	// The endpoint picker is an ext-proc target rather than a normal backend call,
+	// so resolve its Service-targeted policies explicitly. Only request header
+	// mutations are applied here; other EPP Service policy fields are not
+	// interpreted as request mutations by this path.
+	let epp_header_policies = if let Some(inference) = &policies.inference_routing {
+		let epp_backend = super::resolve_simple_backend_with_policies(
+			&inference.target,
+			policy_client.inputs.as_ref(),
+		)?;
+		Some(policy_client.inputs.stores.read_binds().backend_policies(
+			epp_backend.backend.target(),
+			&[&epp_backend.inline_policies],
+			None,
+		))
+	} else {
+		None
+	};
+
+	if let Some(epp_header_policies) = &epp_header_policies {
+		if let Some(transformation) = epp_header_policies.transformation.as_ref() {
+			// Register only the retained header expressions, so ignored body and
+			// metadata expressions do not affect body capture or CEL logging.
+			if let Some(log) = log.as_deref_mut() {
+				if let Some(config) = &transformation.request {
+					let ctx = log.cel.ctx();
+					for (_, expr) in config.add.iter().chain(&config.set) {
+						ctx.register_expression(expr);
+					}
+					if let Some(expr) = &config.replace {
+						ctx.register_expression(expr);
+					}
+				}
+				log.cel.ctx().maybe_buffer_request_body(req).await;
+			}
+			transformation
+				.apply_request_headers(req)
+				.map_err(|e| ProxyError::Processing(e.into()))?;
+		}
+		if let Some(modifier) = &epp_header_policies.request_header_modifier {
+			modifier.apply_request(req).map_err(ProxyError::from)?;
+		}
+	}
+
 	let mut maybe_inference = policies.build_inference(policy_client);
 	let inference_result = if let Some(maybe_inference) = maybe_inference.as_mut() {
 		Box::pin(maybe_inference.mutate_request(req)).await?

@@ -2539,6 +2539,10 @@ message ModelRoute {
       optional string fallback_route = 9;
     }
 
+    // Whether clients can request this virtual model directly. Internal virtual
+    // models can only be selected by another virtual model.
+    bool internal = 5;
+
     oneof routing {
       Weighted weighted = 1;
       Conditional conditional = 2;
@@ -2587,7 +2591,9 @@ message ModelRoute {
   // this is the Kubernetes object's creation timestamp.
   uint64 created = 7;
 
-  // Authorization rules that clients must satisfy to use a concrete model.
+  // Authorization rules clients must satisfy for this model route. For a
+  // virtual model, these rules are evaluated at every virtual hop; the selected
+  // concrete target is checked using that target route's authorization rules.
   TrafficPolicySpec.RBAC authorization = 8;
 
   // Internal LLM router backend populated by this model. Empty uses the

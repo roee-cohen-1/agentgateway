@@ -154,6 +154,16 @@ impl Transformation {
 		Ok(())
 	}
 
+	/// Apply only request header mutations from this transformation. Used by
+	/// callers that intentionally ignore body and metadata mutations.
+	pub fn apply_request_headers(&self, req: &mut crate::http::Request) -> anyhow::Result<()> {
+		if let Some(config) = &self.request {
+			let mut request = RequestOrResponse::Request(req);
+			Self::apply_headers(&mut request, config, None);
+		}
+		Ok(())
+	}
+
 	pub fn apply_response(
 		&self,
 		resp: &mut crate::http::Response,
@@ -215,6 +225,23 @@ impl Transformation {
 				}
 			}
 		}
+		Self::apply_headers(&mut r, cfg, request);
+		if let Some(b) = &cfg.body {
+			// Null leaves the body. Any other success replaces it.
+			let bytes = eval_body(&r, b, request)
+				.map_err(|err| anyhow::anyhow!("transformation body expression failed: {err}"))?;
+			if let Some(bytes) = bytes {
+				r.replace_body_bytes(bytes);
+			}
+		}
+		Ok(())
+	}
+
+	fn apply_headers<'a>(
+		r: &mut RequestOrResponse<'a>,
+		cfg: &TransformerConfig,
+		request: Option<&'a cel::RequestSnapshot>,
+	) {
 		if let Some(expr) = &cfg.replace {
 			match eval_headers(&r, expr, request) {
 				Ok(headers) => {
@@ -250,25 +277,16 @@ impl Transformation {
 			}
 		}
 		for (k, v) in &cfg.add {
-			let val = Self::exec_header(&r, v, k, request);
+			let val = Self::exec_header(r, v, k, request);
 			r.apply_header(k, val, http::HeaderMutationAction::AppendIfExistsOrAdd);
 		}
 		for (k, v) in &cfg.set {
-			let val = Self::exec_header(&r, v, k, request);
+			let val = Self::exec_header(r, v, k, request);
 			r.apply_header(k, val, http::HeaderMutationAction::OverwriteIfExistsOrAdd);
 		}
 		for k in &cfg.remove {
 			r.headers().remove(k);
 		}
-		if let Some(b) = &cfg.body {
-			// Null leaves the body. Any other success replaces it.
-			let bytes = eval_body(&r, b, request)
-				.map_err(|err| anyhow::anyhow!("transformation body expression failed: {err}"))?;
-			if let Some(bytes) = bytes {
-				r.replace_body_bytes(bytes);
-			}
-		}
-		Ok(())
 	}
 
 	fn get_meta<'a>(r: &'a mut RequestOrResponse<'_>) -> &'a mut TransformationMetadata {

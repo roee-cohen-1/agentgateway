@@ -106,7 +106,14 @@ func ResolveGatewayAddress(t test.Failer, ctx context.Context, installation *e2e
 	gatewayAddressMu.Lock()
 	defer gatewayAddressMu.Unlock()
 	if addr, ok := gatewayAddresses[name]; ok {
-		return addr
+		if portForwardAlive(addr) {
+			return addr
+		}
+		// kubectl port-forward exits when its selected pod is replaced. A cached
+		// local port can therefore outlive the process listening on it, especially
+		// across subtests that update a Gateway and trigger a pod rollout.
+		delete(gatewayAddresses, name)
+		delete(gatewayPorts, name)
 	}
 
 	addr, portMap, err := setupGatewayPortForwards(ctx, installation, name)
@@ -137,7 +144,11 @@ func ResolveGatewayPort(ctx context.Context, installation *e2e.TestInstallation,
 
 	if ports, ok := gatewayPorts[name]; ok {
 		if localPort, ok := ports[remotePort]; ok {
-			return localPort
+			if portForwardAlive(net.JoinHostPort("localhost", strconv.Itoa(localPort))) {
+				return localPort
+			}
+			delete(gatewayAddresses, name)
+			delete(gatewayPorts, name)
 		}
 	}
 	// Ensure cached port-forwards are initialized for this gateway.
@@ -161,6 +172,15 @@ func ResolveGatewayPort(ctx context.Context, installation *e2e.TestInstallation,
 			return localPort
 		}
 	}
+	// ListenerSets can add ports after SetupBaseGateway has cached the service's
+	// initial port forwards. Wait for the controller to publish the new Service
+	// port before rebuilding the forwards; otherwise callers briefly get the
+	// remote port number as a local port and connect to an unrelated localhost
+	// port (or get connection refused).
+	if err := waitForGatewayServicePort(ctx, installation, name, remotePort); err != nil {
+		log.Printf("WARN: Gateway service %s/%s did not expose port %d: %v", name.Namespace, name.Name, remotePort, err)
+		return remotePort
+	}
 
 	// The Gateway Service may have gained a port since the cache was populated.
 	addr, portMap, err := setupGatewayPortForwards(ctx, installation, name)
@@ -172,6 +192,36 @@ func ResolveGatewayPort(ctx context.Context, installation *e2e.TestInstallation,
 		}
 	}
 	return remotePort
+}
+
+func waitForGatewayServicePort(ctx context.Context, installation *e2e.TestInstallation, name types.NamespacedName, remotePort int) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
+
+	var lastErr error
+	for {
+		svc := &corev1.Service{}
+		if err := installation.ClusterContext.ControllerClient.Get(ctx, name, svc); err != nil {
+			lastErr = err
+		} else {
+			for _, port := range svc.Spec.Ports {
+				if int(port.Port) == remotePort {
+					return nil
+				}
+			}
+			lastErr = fmt.Errorf("port %d is not in Service ports", remotePort)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout.C:
+			return lastErr
+		case <-ticker.C:
+		}
+	}
 }
 
 func shouldUsePortForward() bool {
@@ -231,9 +281,40 @@ func setupGatewayPortForwards(ctx context.Context, installation *e2e.TestInstall
 		for _, forwarder := range forwarders {
 			forwarder.Close()
 		}
+		// Port forwards are cached by Gateway identity, but a subtest may resolve a
+		// Gateway using its own context. Remove the cached address when those
+		// forwarders close so later subtests create fresh forwards instead of using
+		// a dead localhost port.
+		gatewayAddressMu.Lock()
+		defer gatewayAddressMu.Unlock()
+		if gatewayAddresses[name] == defaultAddress && sameGatewayPorts(gatewayPorts[name], portMap) {
+			delete(gatewayAddresses, name)
+			delete(gatewayPorts, name)
+		}
 	}()
 
 	return defaultAddress, portMap, nil
+}
+
+func sameGatewayPorts(a, b map[int]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for remote, local := range a {
+		if b[remote] != local {
+			return false
+		}
+	}
+	return true
+}
+
+func portForwardAlive(address string) bool {
+	conn, err := net.DialTimeout("tcp", address, 250*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 type Gateway struct {
