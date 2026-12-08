@@ -16,6 +16,102 @@ use agent_core::prelude::Strng;
 use agent_core::strng;
 use serde::Serialize;
 
+/// vLLM's optional top-level `metrics` object. Ignore malformed or unknown fields;
+/// telemetry must never change how a provider response is handled.
+pub(crate) fn provider_timing(rest: &serde_json::Value) -> Option<crate::ProviderTiming> {
+	let metrics = rest.get("metrics")?;
+	let milliseconds = |key| {
+		metrics
+			.get(key)
+			.and_then(serde_json::Value::as_f64)
+			.filter(|value| value.is_finite() && (0.0..=1e12).contains(value))
+			.map(|value| std::time::Duration::from_secs_f64(value / 1000.0))
+	};
+	let timing = crate::ProviderTiming {
+		time_to_first_token: milliseconds("time_to_first_token_ms"),
+		generation_time: milliseconds("generation_time_ms"),
+	};
+	(timing.time_to_first_token.is_some() || timing.generation_time.is_some()).then_some(timing)
+}
+
+pub(crate) fn provider_timing_from_bytes(bytes: &[u8]) -> Option<crate::ProviderTiming> {
+	provider_timing(&serde_json::from_slice(bytes).ok()?)
+}
+
+#[cfg(test)]
+mod provider_timing_tests {
+	use super::*;
+
+	#[test]
+	fn parses_each_valid_timing_independently() {
+		let rest = serde_json::json!({"metrics": {
+			"time_to_first_token_ms": 85.2,
+			"generation_time_ms": 1240.5,
+			"queue_time_ms": 12.3,
+			"speculative_decoding": {"mean_acceptance_length": 2.0}
+		}});
+		let timing = provider_timing(&rest).unwrap();
+		assert_eq!(timing.time_to_first_token.unwrap().as_micros(), 85_200);
+		assert_eq!(timing.generation_time.unwrap().as_micros(), 1_240_500);
+
+		let rest = serde_json::json!({"metrics": {
+			"time_to_first_token_ms": "bad", "generation_time_ms": 20.0
+		}});
+		let timing = provider_timing(&rest).unwrap();
+		assert!(timing.time_to_first_token.is_none());
+		assert_eq!(timing.generation_time.unwrap().as_millis(), 20);
+	}
+
+	#[test]
+	fn ignores_missing_or_malformed_metrics() {
+		for rest in [
+			serde_json::json!({}),
+			serde_json::json!({"metrics": null}),
+			serde_json::json!({"metrics": {"time_to_first_token_ms": -1}}),
+			serde_json::json!({"metrics": {"time_to_first_token_ms": "85.2"}}),
+			serde_json::json!({"metrics": {"generation_time_ms": 1e100}}),
+		] {
+			assert!(provider_timing(&rest).is_none());
+		}
+		assert!(provider_timing_from_bytes(b"not json").is_none());
+	}
+
+	#[test]
+	fn reads_openai_compatible_response_shapes() {
+		let chat: completions::Response = serde_json::from_value(serde_json::json!({
+			"model": "model", "choices": [],
+			"metrics": {"time_to_first_token_ms": 40.0}
+		}))
+		.unwrap();
+		assert_eq!(
+			chat
+				.to_llm_response(Default::default())
+				.provider_timing
+				.unwrap()
+				.time_to_first_token
+				.unwrap()
+				.as_millis(),
+			40
+		);
+
+		let responses: responses::Response = serde_json::from_value(serde_json::json!({
+			"id": "resp", "status": "completed", "model": "model", "output": [],
+			"metrics": {"time_to_first_token_ms": 50.0}
+		}))
+		.unwrap();
+		assert_eq!(
+			responses
+				.to_llm_response(Default::default())
+				.provider_timing
+				.unwrap()
+				.time_to_first_token
+				.unwrap()
+				.as_millis(),
+			50
+		);
+	}
+}
+
 use crate::{AIError, LLMRequest, LLMResponse, apply};
 
 pub enum ChatRequest {

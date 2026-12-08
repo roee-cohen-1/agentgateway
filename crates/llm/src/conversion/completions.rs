@@ -106,6 +106,7 @@ pub mod from_messages {
 			.and_then(crate::types::serialize_str);
 		Ok(Box::new(super::super::ProviderResponse {
 			response: anthropic,
+			provider_timing: crate::types::provider_timing_from_bytes(bytes),
 			usage: provider_usage,
 			id,
 			finish_reasons,

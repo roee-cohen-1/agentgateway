@@ -1014,6 +1014,7 @@ pub mod to_completions {
 			json::convert::<_, types::completions::Response>(&typed).map_err(AIError::ResponseParsing)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: inner,
+			provider_timing: None,
 			usage: None,
 			id: resp.response_id.as_deref().map(strng::new),
 			finish_reasons: resp.finish_reasons(),

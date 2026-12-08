@@ -1285,6 +1285,7 @@ impl ResponseType for Response {
 		};
 
 		LLMResponse {
+			provider_timing: super::provider_timing(&self.rest),
 			cache_creation_1h_input_tokens: None,
 			cache_creation_12h_input_tokens: self.usage.as_ref().and_then(|u| {
 				u.input_tokens_details

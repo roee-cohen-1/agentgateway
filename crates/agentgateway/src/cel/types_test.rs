@@ -175,6 +175,32 @@ fn llm_context_with_usage(
 }
 
 #[test]
+fn provider_timing_populates_non_streaming_latency_metrics() {
+	let response = llm::LLMResponse {
+		output_tokens: Some(10),
+		provider_timing: Some(llm::ProviderTiming {
+			time_to_first_token: Some(std::time::Duration::from_millis(85)),
+			generation_time: Some(std::time::Duration::from_millis(120)),
+		}),
+		..Default::default()
+	};
+	let mut context = llm_context_with_usage(
+		llm::CacheTokenConvention::InputIncludesCache,
+		None,
+		response,
+	);
+	context.set_token_timing(std::time::Instant::now(), std::time::Instant::now());
+	assert_eq!(
+		context.time_to_first_token.unwrap().0.num_milliseconds(),
+		85
+	);
+	assert_eq!(
+		context.time_per_output_token.unwrap().0.num_milliseconds(),
+		12
+	);
+}
+
+#[test]
 fn test_snapshot_matches_ref() {
 	let mut req = build_test_request();
 	let snapshot = snapshot_request(&mut req, true);

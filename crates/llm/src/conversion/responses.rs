@@ -228,6 +228,7 @@ pub mod from_messages {
 		let reply = ir::responses::reply::parse(resp, &mut dropped)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: ir::messages::reply::render(reply),
+			provider_timing: crate::types::provider_timing_from_bytes(bytes),
 			usage: provider_usage,
 			id,
 			finish_reasons,
