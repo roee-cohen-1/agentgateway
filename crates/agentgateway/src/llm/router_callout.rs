@@ -22,6 +22,7 @@ use crate::*;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Selects a virtual model's target by calling an external HTTP service.
+/// The callout's `x-` response headers are copied to the selected model request.
 #[apply(schema!)]
 pub struct VirtualModelCallout {
 	/// Service that selects the model, and the backend policies used when connecting to it.
@@ -58,7 +59,7 @@ pub struct VirtualModelCallout {
 	pub(crate) fallback_route: Option<agent_core::strng::Strng>,
 	#[serde(skip)]
 	#[cfg_attr(feature = "schema", schemars(skip))]
-	pub(crate) cache_store: Option<ExpiringCache<CacheKey, Arc<JsonValue>>>,
+	pub(crate) cache_store: Option<ExpiringCache<CacheKey, Arc<CalloutResponse>>>,
 }
 
 #[apply(schema!)]
@@ -76,6 +77,16 @@ pub struct CalloutSelection {
 	pub model: String,
 	/// Request payload fields to set. `None` removes the field.
 	pub fields: Vec<(String, Option<JsonValue>)>,
+	/// `x-` headers from the callout's HTTP response to copy to the routed request.
+	pub headers: HeaderMap,
+}
+
+#[derive(Debug)]
+pub(crate) struct CalloutResponse {
+	/// Combined response context exposed to CEL as `callout`.
+	cel: JsonValue,
+	/// Original response headers, preserving repeated values for passthrough.
+	headers: HeaderMap,
 }
 
 impl VirtualModelCallout {
@@ -126,19 +137,19 @@ impl VirtualModelCallout {
 			.ok()
 	}
 
-	fn cached(&self, key: &CacheKey) -> Option<Arc<JsonValue>> {
+	fn cached(&self, key: &CacheKey) -> Option<Arc<CalloutResponse>> {
 		match self.cache_store.as_ref()?.lookup(key) {
 			Lookup::Hit(response) => Some(response),
 			Lookup::Refresh | Lookup::Expired | Lookup::Vacant => None,
 		}
 	}
 
-	fn insert_cache(&self, key: CacheKey, req: &Request, response: &Arc<JsonValue>) {
+	fn insert_cache(&self, key: CacheKey, req: &Request, response: &Arc<CalloutResponse>) {
 		let (Some(cache), Some(store)) = (&self.cache, &self.cache_store) else {
 			return;
 		};
 		let mut exec = cel::Executor::new_request(req);
-		exec.callout = Some(response);
+		exec.callout = Some(&response.cel);
 		let Some(ttl) = cache.evaluate_ttl(&exec) else {
 			tracing::debug!("skip caching callout response; invalid TTL");
 			return;
@@ -146,7 +157,11 @@ impl VirtualModelCallout {
 		store.insert(key, response.clone(), ttl);
 	}
 
-	async fn call(&self, client: &PolicyClient, callout_req: Request) -> anyhow::Result<JsonValue> {
+	async fn call(
+		&self,
+		client: &PolicyClient,
+		callout_req: Request,
+	) -> anyhow::Result<CalloutResponse> {
 		let resp = client
 			.with_outbound(OutboundCallKind::Policy, OutboundCallSubtype::Callout)
 			.call_reference_with_policies(
@@ -158,9 +173,13 @@ impl VirtualModelCallout {
 		if !resp.status().is_success() {
 			bail!("callout returned status {}", resp.status());
 		}
-		let headers = headers_json(resp.headers());
+		let response_headers = resp.headers().clone();
+		let headers = headers_json(&response_headers);
 		let body: JsonValue = json::from_response_body(resp).await?;
-		Ok(serde_json::json!({ "headers": headers, "body": body }))
+		Ok(CalloutResponse {
+			cel: serde_json::json!({ "headers": headers, "body": body }),
+			headers: response_headers,
+		})
 	}
 
 	fn build_request(&self, req: &Request, raw_body: Option<Bytes>) -> anyhow::Result<Request> {
@@ -204,9 +223,13 @@ impl VirtualModelCallout {
 		Ok(callout_req)
 	}
 
-	fn transform(&self, req: &Request, response: &JsonValue) -> anyhow::Result<CalloutSelection> {
+	fn transform(
+		&self,
+		req: &Request,
+		response: &CalloutResponse,
+	) -> anyhow::Result<CalloutSelection> {
 		let mut exec = cel::Executor::new_request(req);
-		exec.callout = Some(response);
+		exec.callout = Some(&response.cel);
 		let mut model = None;
 		let mut fields = Vec::with_capacity(self.transformation.len());
 		for (k, expr) in &self.transformation {
@@ -219,9 +242,20 @@ impl VirtualModelCallout {
 				fields.push((k.clone(), exec.eval(expr).ok().and_then(|v| v.json().ok())));
 			}
 		}
+		let mut headers = HeaderMap::new();
+		for name in response
+			.headers
+			.keys()
+			.filter(|name| name.as_str().starts_with("x-"))
+		{
+			for value in response.headers.get_all(name).iter() {
+				headers.append(name.clone(), value.clone());
+			}
+		}
 		Ok(CalloutSelection {
 			model: model.context("callout transformation must set model")?,
 			fields,
+			headers,
 		})
 	}
 }

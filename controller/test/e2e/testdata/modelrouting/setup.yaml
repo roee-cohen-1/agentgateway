@@ -229,6 +229,66 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
+  name: authorized-virtual
+  namespace: default
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: model-routing
+    sectionName: llm
+  policies:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+        - request.headers["x-virtual-model-access"] == "allowed"
+  virtualModel:
+    weighted:
+      targets:
+      - modelRef:
+          name: internal-fast
+        weight: 1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: internal-alias
+  namespace: default
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: model-routing
+    sectionName: llm
+  visibility: Internal
+  virtualModel:
+    weighted:
+      targets:
+      - modelRef:
+          name: internal-fast
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: public-alias-to-internal
+  namespace: default
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: model-routing
+    sectionName: llm
+  virtualModel:
+    weighted:
+      targets:
+      - modelRef:
+          name: internal-alias
+        weight: 1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
   name: protected-primary-down
   namespace: default
 spec:

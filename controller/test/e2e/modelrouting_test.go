@@ -81,11 +81,35 @@ func testAgentgatewayModelVisibility(t base.Test, gw base.Gateway) {
 				gomega.ContainSubstring(`"id":"weighted-fast"`),
 				gomega.ContainSubstring(`"id":"smart"`),
 				gomega.ContainSubstring(`"id":"resilient"`),
+				gomega.ContainSubstring(`"id":"public-alias-to-internal"`),
+				gomega.Not(gomega.ContainSubstring(`"id":"internal-alias"`)),
+				gomega.Not(gomega.ContainSubstring(`"id":"authorized-virtual"`)),
 				gomega.Not(gomega.ContainSubstring(`"id":"internal-fast"`)),
 				gomega.Not(gomega.ContainSubstring(`"id":"internal-premium"`)),
 			),
 		},
 		curl.WithPath("/v1/models"),
+	)
+
+	gw.Send(
+		t,
+		&testmatchers.HttpResponse{
+			StatusCode: http.StatusOK,
+			Body:       gomega.ContainSubstring(`"id":"authorized-virtual"`),
+		},
+		curl.WithPath("/v1/models"),
+		curl.WithHeader("x-virtual-model-access", "allowed"),
+	)
+
+	gw.Send(
+		t,
+		&testmatchers.HttpResponse{StatusCode: http.StatusNotFound},
+		modelRoutingCompletion("internal-alias")...,
+	)
+	gw.Send(
+		t,
+		modelRoutingExpectModel("agw-internal-fast"),
+		modelRoutingCompletion("public-alias-to-internal")...,
 	)
 
 	gw.Send(

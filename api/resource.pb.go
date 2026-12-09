@@ -10031,7 +10031,9 @@ type ModelRoute struct {
 	// Unix timestamp when this model route was created. For AgentgatewayModel,
 	// this is the Kubernetes object's creation timestamp.
 	Created uint64 `protobuf:"varint,7,opt,name=created,proto3" json:"created,omitempty"`
-	// Authorization rules that clients must satisfy to use a concrete model.
+	// Authorization rules clients must satisfy for this model route. For a
+	// virtual model, these rules are evaluated at every virtual hop; the selected
+	// concrete target is checked using that target route's authorization rules.
 	Authorization *TrafficPolicySpec_RBAC `protobuf:"bytes,8,opt,name=authorization,proto3" json:"authorization,omitempty"`
 	// Internal LLM router backend populated by this model. Empty uses the
 	// legacy listener-scoped implicit model route.
@@ -19030,6 +19032,9 @@ func (x *ModelRoute_Match) GetModel() string {
 
 type ModelRoute_VirtualModel struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether clients can request this virtual model directly. Internal virtual
+	// models can only be selected by another virtual model.
+	Internal bool `protobuf:"varint,5,opt,name=internal,proto3" json:"internal,omitempty"`
 	// Types that are valid to be assigned to Routing:
 	//
 	//	*ModelRoute_VirtualModel_Weighted_
@@ -19069,6 +19074,13 @@ func (x *ModelRoute_VirtualModel) ProtoReflect() protoreflect.Message {
 // Deprecated: Use ModelRoute_VirtualModel.ProtoReflect.Descriptor instead.
 func (*ModelRoute_VirtualModel) Descriptor() ([]byte, []int) {
 	return file_resource_proto_rawDescGZIP(), []int{72, 1}
+}
+
+func (x *ModelRoute_VirtualModel) GetInternal() bool {
+	if x != nil {
+		return x.Internal
+	}
+	return false
 }
 
 func (x *ModelRoute_VirtualModel) GetRouting() isModelRoute_VirtualModel_Routing {
@@ -21299,7 +21311,7 @@ const file_resource_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\v20.agentgateway.dev.resource.AuthorizationLocationR\x06source\x12\x1d\n" +
 	"\n" +
 	"token_type\x18\x02 \x01(\tR\ttokenTypeB\x14\n" +
-	"\x12_translation_error\"\x99\x16\n" +
+	"\x12_translation_error\"\xb5\x16\n" +
 	"\n" +
 	"ModelRoute\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
@@ -21313,8 +21325,9 @@ const file_resource_proto_rawDesc = "" +
 	"\n" +
 	"router_key\x18\t \x01(\tR\trouterKey\x1a\x1d\n" +
 	"\x05Match\x12\x14\n" +
-	"\x05model\x18\x01 \x01(\tR\x05model\x1a\xcd\r\n" +
-	"\fVirtualModel\x12Y\n" +
+	"\x05model\x18\x01 \x01(\tR\x05model\x1a\xe9\r\n" +
+	"\fVirtualModel\x12\x1a\n" +
+	"\binternal\x18\x05 \x01(\bR\binternal\x12Y\n" +
 	"\bweighted\x18\x01 \x01(\v2;.agentgateway.dev.resource.ModelRoute.VirtualModel.WeightedH\x00R\bweighted\x12b\n" +
 	"\vconditional\x18\x02 \x01(\v2>.agentgateway.dev.resource.ModelRoute.VirtualModel.ConditionalH\x00R\vconditional\x12Y\n" +
 	"\bfailover\x18\x03 \x01(\v2;.agentgateway.dev.resource.ModelRoute.VirtualModel.FailoverH\x00R\bfailover\x12V\n" +

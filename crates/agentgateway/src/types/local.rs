@@ -5313,7 +5313,9 @@ async fn convert_llm_config(
 		router_virtual_models.push(llm::model_router::VirtualModelRoute {
 			name: virtual_model.name,
 			created: startup_timestamp,
+			visibility: llm::model_router::ModelVisibility::Public,
 			llm_policy,
+			authorization: None,
 			routing,
 		});
 	}

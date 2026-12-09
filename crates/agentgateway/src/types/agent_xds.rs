@@ -2005,7 +2005,13 @@ impl ModelRoute {
 				ModelRouteKind::Virtual(llm::model_router::VirtualModelRoute {
 					name: model_match.model.clone(),
 					created: s.created,
+					visibility: if virtual_model.internal {
+						llm::model_router::ModelVisibility::Internal
+					} else {
+						llm::model_router::ModelVisibility::Public
+					},
 					llm_policy,
+					authorization,
 					routing,
 				})
 			},
@@ -6373,6 +6379,7 @@ mod tests {
 				model: "fast".to_string(),
 			}),
 			kind: Some(Kind::VirtualModel(VirtualModel {
+				internal: true,
 				routing: Some(Routing::Weighted(Weighted {
 					targets: vec![
 						weighted::Target {
@@ -6401,6 +6408,7 @@ mod tests {
 		};
 		assert_eq!(model.name, "fast");
 		assert_eq!(model.created, 1_704_153_600);
+		assert_eq!(model.visibility, llm::model_router::ModelVisibility::Internal);
 		assert!(model.llm_policy.routes.is_empty());
 		let llm::model_router::VirtualModelRouting::Weighted(targets) = model.routing else {
 			panic!("expected weighted routing");
@@ -6429,6 +6437,7 @@ mod tests {
 				model: "smart".to_string(),
 			}),
 			kind: Some(Kind::VirtualModel(VirtualModel {
+				internal: false,
 				routing: Some(Routing::Conditional(Conditional {
 					targets: vec![
 						conditional::Target {
@@ -6482,6 +6491,7 @@ mod tests {
 				model: "smart".to_string(),
 			}),
 			kind: Some(Kind::VirtualModel(VirtualModel {
+				internal: false,
 				routing: Some(Routing::Conditional(Conditional {
 					targets: vec![
 						conditional::Target {
@@ -6528,6 +6538,7 @@ mod tests {
 				model: "resilient".to_string(),
 			}),
 			kind: Some(Kind::VirtualModel(VirtualModel {
+				internal: false,
 				routing: Some(Routing::Failover(Failover {
 					backend: Some(proto::agent::BackendReference {
 						port: 0,
