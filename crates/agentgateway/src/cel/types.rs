@@ -1760,8 +1760,19 @@ impl LLMContext {
 			provider_total_tokens: resp.total_tokens,
 			first_token: resp.first_token,
 			inter_chunk_latencies: resp.inter_chunk_latencies,
-			time_to_first_token: None,
-			time_per_output_token: None,
+			time_to_first_token: resp
+				.provider_timing
+				.and_then(|timing| timing.time_to_first_token)
+				.and_then(|duration| chrono::Duration::from_std(duration).ok())
+				.map(Into::into),
+			time_per_output_token: resp
+				.provider_timing
+				.and_then(|timing| timing.generation_time)
+				.zip(resp.output_tokens.filter(|tokens| *tokens > 0))
+				.and_then(|(duration, tokens)| {
+					chrono::Duration::from_std(duration.div_f64(tokens as f64)).ok()
+				})
+				.map(Into::into),
 			reasoning_tokens: resp.reasoning_tokens,
 			input_image_tokens: resp.input_image_tokens,
 			input_text_tokens: resp.input_text_tokens,

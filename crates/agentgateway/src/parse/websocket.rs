@@ -48,6 +48,7 @@ impl<IO> Parser<IO> {
 				// also, the model can change... so what do we report??
 				self.log.non_atomic_mutate(|r| {
 					r.response = LLMResponse {
+						provider_timing: None,
 						cache_creation_1h_input_tokens: None,
 						cache_creation_12h_input_tokens: None,
 						usage_lines: Vec::new(),
@@ -537,6 +538,7 @@ pub async fn guarded_realtime_proxy<C, S>(
 										let usage_clone = usage.clone();
 										log_clone.non_atomic_mutate(|r| {
 											r.response = LLMResponse {
+												provider_timing: None,
 												cache_creation_1h_input_tokens: None,
 												cache_creation_12h_input_tokens: None,
 												usage_lines: Vec::new(),

@@ -456,6 +456,9 @@ impl LLMInfo {
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct LLMResponse {
+	/// Timing reported by an upstream model server, when available.
+	#[serde(skip)]
+	pub provider_timing: Option<ProviderTiming>,
 	/// Provider-reported input tokens. Whether this includes cache tokens is described by the
 	/// corresponding request's [`CacheTokenConvention`].
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -525,6 +528,12 @@ pub struct LLMResponse {
 	/// the inter-chunk-latency histogram at request completion.
 	#[serde(skip)]
 	pub inter_chunk_latencies: TokenGapSummary,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProviderTiming {
+	pub time_to_first_token: Option<std::time::Duration>,
+	pub generation_time: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]

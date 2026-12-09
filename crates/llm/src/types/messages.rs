@@ -949,6 +949,7 @@ impl ResponseType for Response {
 		};
 
 		LLMResponse {
+			provider_timing: None,
 			input_tokens: Some(usage.input_tokens),
 			input_image_tokens: None,
 			input_text_tokens: None,
@@ -1863,6 +1864,7 @@ pub mod typed {
 			};
 
 			crate::LLMResponse {
+				provider_timing: None,
 				input_tokens: Some(usage.input_tokens),
 				input_image_tokens: None,
 				input_text_tokens: None,

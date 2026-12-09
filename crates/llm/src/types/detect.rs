@@ -749,6 +749,7 @@ impl ResponseType for Response {
 		let output_tokens = self.lookup(lookups::USAGE_OUTPUT_TOKENS, |v| v.as_u64());
 		let total_tokens = self.lookup(lookups::USAGE_TOTAL_TOKENS, |v| v.as_u64());
 		crate::LLMResponse {
+			provider_timing: None,
 			cache_creation_1h_input_tokens: None,
 			cache_creation_12h_input_tokens: self
 				.lookup(lookups::CACHE_CREATION_12H_INPUT_TOKENS, |v| v.as_u64()),

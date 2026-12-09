@@ -548,6 +548,7 @@ pub mod to_responses {
 		let finish_reason = Some(strng::new(&passthrough.status));
 		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
+			provider_timing: crate::types::provider_timing_from_bytes(bytes),
 			usage: None,
 			id,
 			finish_reasons,

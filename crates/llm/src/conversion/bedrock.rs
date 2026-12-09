@@ -1253,6 +1253,7 @@ pub mod from_completions {
 			.map_err(AIError::ResponseParsing)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
+			provider_timing: None,
 			usage: provider_usage,
 			id: None,
 			finish_reasons,
@@ -2253,6 +2254,7 @@ pub mod from_messages {
 			json::convert::<_, types::messages::Response>(&openai).map_err(AIError::ResponseParsing)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
+			provider_timing: None,
 			usage: provider_usage,
 			id: None,
 			finish_reasons,
@@ -3429,6 +3431,7 @@ pub mod from_responses {
 			json::convert::<_, types::responses::Response>(&typed).map_err(AIError::ResponseParsing)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
+			provider_timing: None,
 			usage: provider_usage,
 			id: None,
 			finish_reasons,

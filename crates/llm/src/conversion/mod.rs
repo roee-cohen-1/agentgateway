@@ -254,6 +254,7 @@ struct ProviderUsage {
 /// Keep what the provider reported when the response is translated to the client's format.
 struct ProviderResponse<T> {
 	response: T,
+	provider_timing: Option<crate::ProviderTiming>,
 	usage: Option<ProviderUsage>,
 	id: Option<Strng>,
 	tool_calls: ToolCallSource,
@@ -272,6 +273,7 @@ enum ToolCallSource {
 impl<T: crate::types::ResponseType> crate::types::ResponseType for ProviderResponse<T> {
 	fn to_llm_response(&self, log_content: crate::LogContentFields) -> crate::LLMResponse {
 		let mut response = self.response.to_llm_response(log_content);
+		response.provider_timing = self.provider_timing.or(response.provider_timing);
 		if let Some(usage) = &self.usage {
 			response.input_tokens = Some(usage.input_tokens);
 			response.total_tokens = Some(usage.total_tokens);

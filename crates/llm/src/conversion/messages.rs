@@ -909,6 +909,7 @@ pub mod from_completions {
 			.map_err(AIError::ResponseParsing)?;
 		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
+			provider_timing: None,
 			usage: provider_usage,
 			id,
 			finish_reasons,
